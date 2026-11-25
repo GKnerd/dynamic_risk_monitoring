@@ -138,13 +138,7 @@ RUN sudo apt-get update && \
     rosdep install --from-paths src --ignore-src -r -y
 
 RUN . /opt/ros/$ROS_DISTRO/setup.sh && \
-    . /home/${USER}/deps_ws/install/setup.sh && \
-    colcon build --symlink-install \
-    --merge-install \
-    --cmake-clean-cache \
-    --cmake-args -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DBUILD_TESTING=ON
+    colcon build --symlink-install --merge-install
 
 RUN echo "source /home/$USER/ros2_ws/install/setup.bash" >> /home/$USER/.bashrc
 

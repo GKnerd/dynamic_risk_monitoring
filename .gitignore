@@ -1,0 +1,61 @@
+install/
+log/
+build/
+
+.cache/
+.config/
+.gazebo/
+.ignition/
+.ros/
+.rviz2/
+.sdformat/
+core*
+!core*/
+.sudo_as_admin_successful
+.profile
+
+# Ignore bash files
+.bash*
+
+# Ignore generated docs
+*.dox
+*.wikidoc
+
+# eclipse stuff
+.project
+.cproject
+
+# qcreator stuff
+CMakeLists.txt.user
+
+srv/_*.py
+*.pcd
+*.pyc
+__pycache__/
+qtcreator-*
+*.user
+
+*~
+
+# Emacs
+.#*
+
+# Colcon custom files
+COLCON_IGNORE
+AMENT_IGNORE
+
+# IDE
+.vscode/
+.idea/
+.devcontainer/
+
+.Xauthority
+
+ros_ws/
+
+/temp/
+
+data/
+
+.claude_container
+
