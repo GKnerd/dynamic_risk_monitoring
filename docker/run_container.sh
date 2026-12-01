@@ -87,6 +87,7 @@ docker run \
     --privileged \
     --net host \
     --ipc host \
+    --gpus all \
     -e DISPLAY=$DISPLAY \
     -e ROS_LOG_DIR=/home/${CONTAINER_USER}/logs \
     -e FASTRTPS_DEFAULT_PROFILES_FILE=/home/${CONTAINER_USER}/env/fast_dds_2.xml \
@@ -94,6 +95,7 @@ docker run \
     -v /tmp/.X11-unix:/tmp/.X11-unix \
     "${XAUTH_MOUNT[@]}" \
     -v $PACKAGE_ROOT/ros2_ws:/home/${CONTAINER_USER}/ros2_ws \
+    -v $PACKAGE_ROOT/risk_monitoring:/home/${CONTAINER_USER}/risk_monitoring \
     -v $PACKAGE_ROOT/env:/home/${CONTAINER_USER}/env \
     -v $PACKAGE_ROOT/data:/home/${CONTAINER_USER}/data \
     -v $PACKAGE_ROOT/.claude_container:/home/${CONTAINER_USER}/.claude \

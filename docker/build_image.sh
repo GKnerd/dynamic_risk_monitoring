@@ -33,12 +33,6 @@ PACKAGE_NAME="dynamic_risk_monitoring"
 CONTAINER_USER="drm_ros2"
 IMAGE="$PACKAGE_NAME/ros:jazzy_$(uname -m)"
 
-# MuJoCo is built on x86_64 by default; override with WITH_MUJOCO=0 or 1
-if [ "$(uname -m)" = "x86_64" ]; then
-    WITH_MUJOCO="${WITH_MUJOCO:-1}"
-else
-    WITH_MUJOCO="${WITH_MUJOCO:-0}"
-fi
 
 # Set Package root
 if [[ "$(pwd)" == *"/$PACKAGE_NAME/"* ]]; then
@@ -70,7 +64,6 @@ done
 docker build \
     --build-arg UID="$uid" \
     --build-arg GID="$gid" \
-    --build-arg WITH_MUJOCO="$WITH_MUJOCO" \
     --network=host \
     -t $IMAGE . \
     -f $PACKAGE_ROOT/docker/Dockerfile \

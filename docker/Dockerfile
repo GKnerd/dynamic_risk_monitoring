@@ -53,6 +53,9 @@ RUN apt-get update && apt-get upgrade -y \
     git \
     gcc \
     python3-pip \
+    python3-matplotlib \
+    libnvrtc12 \
+    libcurand10 \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 ##############################################################################
@@ -119,7 +122,7 @@ USER ${USER}
 ##############################################################################
 ##                                 User Dependecies                         ##
 ##############################################################################
-
+RUN pip3 install --break-system-packages --no-cache-dir cupy-cuda12x==13.6.0
 
 ##############################################################################
 ##                                 External ROS Packages                    ##

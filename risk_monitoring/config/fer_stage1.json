@@ -1,0 +1,38 @@
+{
+    "ssm": {
+        "T_r": 0.2,
+        "T_s": 0.3,
+        "B": 0.15,
+        "C": 0.0,
+        "v_h": 1.6
+    },
+    "capsules": [
+        ["fer_link0", "fer_link1", 0.08],
+        ["fer_link1", "fer_link3", 0.08],
+        ["fer_link3", "fer_link4", 0.08],
+        ["fer_link4", "fer_link5", 0.08],
+        ["fer_link5", "fer_link7", 0.08],
+        ["fer_link7", "fer_link8", 0.08],
+        ["fer_link8", "fer_hand_tcp", 0.10]
+    ],
+    "predictor": {
+        "window_s": 1.0,
+        "sigma_m": {
+            "head": 0.08,
+            "chest": 0.06,
+            "pelvis": 0.05,
+            "left_shoulder": 0.08,
+            "left_elbow": 0.10,
+            "left_wrist": 0.15,
+            "left_hand": 0.15,
+            "right_shoulder": 0.08,
+            "right_elbow": 0.10,
+            "right_wrist": 0.15,
+            "right_hand": 0.15
+        }
+    },
+    "risk": {
+        "alpha": 0.1,
+        "samples": 10000
+    }
+}
