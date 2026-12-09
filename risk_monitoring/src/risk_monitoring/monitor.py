@@ -1,86 +1,138 @@
 from dataclasses import dataclass
-from typing import Optional
+from typing import List
 
 import numpy as np
+from scipy.interpolate import CubicHermiteSpline
 
 from .backend import array_module, to_numpy
 from .geometry import Capsules
-from .predictor import NoisyTruth
-from .recording import Recording
+from .kinematics import RobotModel
 from .risk import cvar
-from .ssm import SSMParameters, capsule_motion, pair_cost
+from .ssm import SSMParameters, pair_cost
 
 
 @dataclass(frozen=True)
-class MonitorResult:
+class JointState:
+    """Measured joint positions now, as sensor_msgs/JointState."""
+    names:      List[str]
+    positions:  np.ndarray      # (n,) [rad] or [m]
+
+
+@dataclass(frozen=True)
+class Plan:
+    """One candidate robot trajectory, as trajectory_msgs/JointTrajectory: points at `start` + `time_from_start`."""
+    joint_names:     List[str]
+    start:           float          # [s]
+    time_from_start: np.ndarray     # (P,) [s]
+    positions:       np.ndarray     # (P, n)
+    velocities:      np.ndarray     # (P, n)
+
+
+@dataclass(frozen=True)
+class CycleInput:
+    t:              float           # [s]
+    sample_times:   np.ndarray      # (K,) [s]
+    human_samples:  np.ndarray      # (M, K, J, 3) sampled human futures, body points in RiskMonitor.body_points [m]
+    joint_state:    JointState      # holds the joints a plan does not move
+    plans:          List[Plan]      # N candidate trajectories
+
+
+@dataclass(frozen=True)
+class CycleResult:
+    t:      float
+    var:    np.ndarray      # (N,) VaR_alpha of the losses, per plan [m]
+    cvar:   np.ndarray      # (N,) CVaR_alpha of the losses, per plan [m]
+    passed: np.ndarray      # (N,) CVaR_alpha <= 0
+    losses: np.ndarray      # (N, M) loss of every sampled future: its largest Z over steps and segment pairs [m]
+
+
+@dataclass(frozen=True)
+class RobotMotion:
+    """The robot segments over the sample times: end points and their velocities, each (K, S, 3)."""
+    starts:     np.ndarray
+    ends:       np.ndarray
+    v_starts:   np.ndarray
+    v_ends:     np.ndarray
+
+
+def sample_plan(plan: Plan, times: np.ndarray):
     """
-    One monitor run over a recording. Each cycle looks at the window [t, t + window_s]. The loss of one sampled
-    future is its worst Z over the window, the body points and the capsules. The plan passes when CVaR <= 0.
+    Joint positions and velocities of the plan at `times` (K,), each (K, n), by cubic Hermite interpolation of the
+    points. Before the first point the plan holds the first, after the last point the last, with zero velocity.
     """
-    cycles:     np.ndarray      # (N,) sample index of each cycle in the recording
-    time:       np.ndarray      # (N,) [s]
-    losses:     np.ndarray      # (N, M) loss of every sampled future [m], float32
-    var:        np.ndarray      # (N,) VaR_alpha of the losses [m]
-    cvar:       np.ndarray      # (N,) CVaR_alpha of the losses [m]
-    true_loss:  np.ndarray      # (N,) loss of the recorded future [m]
-    d_now:      np.ndarray      # (N,) closest surface distance at t, recorded [m]
-    gap:        np.ndarray      # (N,) a gap lies inside the window
-    alpha:      float
-    window_s:   float
+    elapsed = np.asarray(times, dtype=float) - plan.start
+    if len(plan.time_from_start) == 1:
+        return np.tile(plan.positions[0], (len(elapsed), 1)), np.zeros((len(elapsed), plan.positions.shape[1]))
+    spline  = CubicHermiteSpline(plan.time_from_start, plan.positions, plan.velocities, axis=0)
+    inside  = (elapsed >= plan.time_from_start[0]) & (elapsed <= plan.time_from_start[-1])
+    clamped = elapsed.clip(plan.time_from_start[0], plan.time_from_start[-1])
+    return spline(clamped), spline.derivative()(clamped) * inside[:, None]
 
 
-def window_length(recording: Recording, window_s: float) -> int:
-    """Samples K in the window [t, t + window_s] of a cycle, both ends included."""
-    return int(round(window_s / float(np.median(np.diff(recording.time))))) + 1
-
-
-def run_monitor(recording: Recording, capsules: Capsules, params: SSMParameters, predictor: NoisyTruth,
-                window_s: float, n_samples: int, alpha: float, device: str = "cpu", chunk: int = 4,
-                seed: int = 0, cycles: Optional[np.ndarray] = None, batch: int = 250) -> MonitorResult:
+class RiskMonitor:
     """
-    Runs the monitor at every sample of the recording whose window ends inside it, or at `cycles` if given.
-    `chunk` cycles are computed at once, their sampled futures `batch` at a time; memory grows with chunk * batch.
-    Positions and losses are float32.
+    Per cycle: the CVaR of the loss over the sampled human futures, for each candidate plan. One cycle in, one result
+    out; no loop over a recording and no file access.
     """
-    xp   = array_module(device)
-    rng  = xp.random.default_rng(seed)
-    k    = window_length(recording, window_s)
-    if cycles is None:
-        cycles = np.arange(len(recording.time) - k + 1)
 
-    motion = [xp.asarray(array, dtype=xp.float32) for array in capsule_motion(recording, capsules)]
-    human  = xp.asarray(recording.human, dtype=xp.float32)
-    radii  = xp.asarray(capsules.radii, dtype=xp.float32)
-    lead   = np.arange(k)
+    def __init__(self, robot_description: str, base_pose: np.ndarray, robot_segments: Capsules,
+                 human_segments: Capsules, params: SSMParameters, alpha: float, device: str = "cpu",
+                 batch: int = 250):
+        """`batch`: sampled futures computed at once; memory grows with it."""
+        self.robot          = RobotModel(robot_description, base_pose, robot_segments.points())
+        self.joint_names    = self.robot.joint_names
+        self.body_points    = human_segments.points()
+        self.params         = params
+        self.alpha          = alpha
+        self.batch          = batch
+        self.xp             = array_module(device)
 
-    losses, var, risk, true_loss, d_now = [], [], [], [], []
-    for first in range(0, len(cycles), chunk):
-        idx = xp.asarray(cycles[first:first + chunk, None] + lead)                 # (C, K)
-        future = human[idx]                                                         # (C, K, J, 3)
-        starts, ends, v_starts, v_ends = (array[idx] for array in motion)           # (C, K, S, 3)
+        self._robot_ends    = ([self.robot.frames.index(name) for name in robot_segments.starts],
+                               [self.robot.frames.index(name) for name in robot_segments.ends])
+        self._human_ends    = ([self.body_points.index(name) for name in human_segments.starts],
+                               [self.body_points.index(name) for name in human_segments.ends])
+        self._robot_radii   = self.xp.asarray(robot_segments.radii, dtype=self.xp.float32)
+        self._human_radii   = self.xp.asarray(human_segments.radii, dtype=self.xp.float32)
 
-        samples = predictor.sample(future, n_samples, rng, xp)                     # (C, M, K, J, 3)
-        loss = []
-        for i in range(0, n_samples, batch):
-            z, _, _ = pair_cost(samples[:, i:i + batch], starts[:, None], ends[:, None], v_starts[:, None],
-                                v_ends[:, None], radii, params)                     # (C, B, K, J, S)
-            loss.append(z.max(axis=(2, 3, 4)))
-        loss = xp.concatenate(loss, axis=1)                                         # (C, M)
-        v, c = cvar(loss, alpha, xp)
+    def motion(self, plan: Plan, joint_state: JointState, times: np.ndarray) -> RobotMotion:
+        """The robot segments over `times` when the robot follows the plan; other joints hold the joint state."""
+        unknown = sorted(set(plan.joint_names) - set(self.joint_names))
+        if unknown:
+            raise ValueError(f"Plan joints {unknown} are not in the robot description.")
+        missing = sorted(set(self.joint_names) - set(plan.joint_names) - set(joint_state.names))
+        if missing:
+            raise ValueError(f"Joints {missing} are neither in the plan nor in the joint state.")
 
-        z_true, d_true, _ = pair_cost(future, starts, ends, v_starts, v_ends, radii, params)   # (C, K, J, S)
-        for out, array in ((losses, loss), (var, v), (risk, c), (true_loss, z_true.max(axis=(1, 2, 3))),
-                           (d_now, d_true[:, 0].min(axis=(1, 2)))):
-            out.append(to_numpy(array))
+        q     = np.zeros((len(times), len(self.joint_names)))
+        q_dot = np.zeros_like(q)
+        for name, value in zip(joint_state.names, joint_state.positions):
+            if name in self.joint_names:
+                q[:, self.joint_names.index(name)] = value
+        columns = [self.joint_names.index(name) for name in plan.joint_names]
+        q[:, columns], q_dot[:, columns] = sample_plan(plan, times)
 
-    gap = np.array([recording.gap[i:i + k].any() for i in cycles])
-    return MonitorResult(cycles    = cycles,
-                         time      = recording.time[cycles],
-                         losses    = np.concatenate(losses),
-                         var       = np.concatenate(var),
-                         cvar      = np.concatenate(risk),
-                         true_loss = np.concatenate(true_loss),
-                         d_now     = np.concatenate(d_now),
-                         gap       = gap,
-                         alpha     = alpha,
-                         window_s  = window_s)
+        positions, velocities = self.robot.frame_motion(q, q_dot)
+        start, end = self._robot_ends
+        return RobotMotion(positions[:, start], positions[:, end], velocities[:, start], velocities[:, end])
+
+    def cost(self, human, motion: RobotMotion):
+        """Z and d for the body points `human` (..., K, J, 3) against the robot motion, each (..., K, H, S)."""
+        xp     = self.xp
+        human  = xp.asarray(human, dtype=xp.float32)
+        robot  = [xp.asarray(array, dtype=xp.float32) for array in
+                  (motion.starts, motion.ends, motion.v_starts, motion.v_ends)]
+        start, end = self._human_ends
+        z, d, _ = pair_cost(human[..., start, :], human[..., end, :], self._human_radii, *robot, self._robot_radii,
+                            self.params)
+        return z, d
+
+    def step(self, cycle: CycleInput) -> CycleResult:
+        xp      = self.xp
+        samples = xp.asarray(cycle.human_samples, dtype=xp.float32)
+        losses  = []
+        for plan in cycle.plans:
+            motion = self.motion(plan, cycle.joint_state, cycle.sample_times)
+            losses.append(xp.concatenate([self.cost(samples[i:i + self.batch], motion)[0].max(axis=(1, 2, 3))
+                                          for i in range(0, len(samples), self.batch)]))
+        var, risk = (to_numpy(array) for array in cvar(xp.stack(losses), self.alpha, xp))
+        return CycleResult(t=cycle.t, var=var, cvar=risk, passed=risk <= 0.0, losses=to_numpy(xp.stack(losses)))

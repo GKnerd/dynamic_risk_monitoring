@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mock_feed"
+version = "0.1.0"
+description = "Plays a processed recording as the feed of the risk monitor: sampled human futures and robot plans. No ROS."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "risk_monitoring"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "../risk_monitoring/src"]
+testpaths = ["tests"]

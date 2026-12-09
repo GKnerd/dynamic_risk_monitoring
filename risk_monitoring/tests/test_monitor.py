@@ -1,101 +1,80 @@
 import numpy as np
 import pytest
 
-from risk_monitoring import Capsules, NoisyTruth, Recording, SSMParameters, run_monitor
+from risk_monitoring import Capsules, CycleInput, JointState, Plan, RiskMonitor, SSMParameters, sample_plan
+from test_kinematics import PLANAR_ARM
 
-PARAMS   = SSMParameters(T_r=0.2, T_s=0.3, B=0.15, C=0.05, v_h=1.6)
-CAPSULES = Capsules(["a"], ["b"], np.array([0.1]))
-WINDOW   = 0.2      # 3 steps at 15 Hz: K = 4 samples per window
-ALPHA    = 0.1
-
-
-def recording(human: np.ndarray, link_x: np.ndarray = None, gap: np.ndarray = None) -> Recording:
-    """Body points (T, J, 3) and one vertical link from (link_x, 0, 0) to (link_x, 0, 1), at 15 Hz."""
-    n      = len(human)
-    t      = np.arange(n) / 15
-    link_x = np.zeros(n) if link_x is None else link_x
-    start  = np.stack([link_x, np.zeros(n), np.zeros(n)], axis=1)
-    end    = start + [0.0, 0.0, 1.0]
-    return Recording(time=t, human_names=[f"p{j}" for j in range(human.shape[1])], human=human,
-                     robot_frames=["a", "b"], robot=np.stack([start, end], axis=1),
-                     gap=np.zeros(n, bool) if gap is None else gap)
+PARAMS = SSMParameters(T_r=0.2, T_s=0.3, B=0.15, C=0.05, v_h=1.6)
+TIMES  = 100.0 + np.arange(4) / 15
 
 
-def standing(*x: float, n: int = 10) -> np.ndarray:
-    """Body points standing at (x, 0, 0.5), beside the middle of the link, as (n, J, 3)."""
-    return np.tile([[xj, 0.0, 0.5] for xj in x], (n, 1, 1))
+def plan(shoulder: float, start: float = 100.0) -> Plan:
+    """Holds the shoulder at one angle; the elbow comes from the joint state."""
+    return Plan(joint_names=["shoulder"], start=start, time_from_start=np.zeros(1),
+                positions=np.array([[shoulder]]), velocities=np.zeros((1, 1)))
 
 
-def monitor(rec: Recording, sigma: float, n_samples: int = 200, **kwargs):
-    predictor = NoisyTruth(np.full(len(rec.human_names), sigma))
-    return run_monitor(rec, CAPSULES, PARAMS, predictor, WINDOW, n_samples, ALPHA, **kwargs)
+def make_monitor(**kwargs) -> RiskMonitor:
+    # Robot: one segment from the shoulder to the tool, 0.8 m long, radius 0.1. Person: one vertical segment.
+    return RiskMonitor(PLANAR_ARM, np.eye(4), Capsules.from_config([["upper", "tool", 0.1]]),
+                       Capsules.from_config([["foot", "head", 0.0]]), PARAMS, alpha=0.1, **kwargs)
 
 
-def test_without_noise_every_sample_is_the_recorded_future() -> None:
-    # Link moves at 0.05 m per step = 0.75 m/s towards the body point at x = 2
-    rec = recording(standing(2.0), link_x=0.05 * np.arange(10))
-    result = monitor(rec, sigma=0.0)
-
-    # S_p = 1.6 * 0.5 + 0.75 * 0.2 + 0.15 + 0.05 = 1.15, d = 1.9 - 0.05 i, so Z = -0.75 + 0.05 i,
-    # worst at the window end i = t + 3
-    t = np.arange(7)
-    np.testing.assert_allclose(result.true_loss, -0.6 + 0.05 * t, atol=1e-6)
-    np.testing.assert_allclose(result.d_now, 1.9 - 0.05 * t, atol=1e-6)
-    np.testing.assert_allclose(result.losses, np.repeat(result.true_loss[:, None], 200, axis=1))
-    np.testing.assert_allclose(result.var, result.true_loss)
-    np.testing.assert_allclose(result.cvar, result.true_loss)
+def person(m: int, x: float = 0.4, y: float = 2.0) -> np.ndarray:
+    """m identical futures of a person standing at (x, y): body points foot and head, (m, K, 2, 3)."""
+    return np.tile([[x, y, -0.5], [x, y, 0.5]], (m, len(TIMES), 1, 1))
 
 
-def test_cycles() -> None:
-    rec = recording(standing(1.0))
-    result = monitor(rec, sigma=0.0)
-    # T - K + 1 = 10 - 4 + 1
-    np.testing.assert_array_equal(result.cycles, np.arange(7))
-    np.testing.assert_allclose(result.time, np.arange(7) / 15)
-    assert result.losses.shape == (7, 200)
-    assert result.cvar.shape == result.var.shape == result.true_loss.shape == result.gap.shape == (7,)
-    assert result.alpha == ALPHA and result.window_s == WINDOW
+def test_sample_plan_interpolates_and_holds() -> None:
+    p = Plan(joint_names=["a"], start=10.0, time_from_start=np.array([0.0, 1.0]),
+             positions=np.array([[0.0], [1.0]]), velocities=np.array([[0.0], [0.0]]))
+    q, q_dot = sample_plan(p, np.array([9.5, 10.0, 10.5, 11.0, 12.0]))
+    np.testing.assert_allclose(q[:, 0], [0.0, 0.0, 0.5, 1.0, 1.0])
+    # Hermite with zero end velocities: 1.5 rad/s in the middle, nothing outside the plan
+    np.testing.assert_allclose(q_dot[:, 0], [0.0, 0.0, 1.5, 0.0, 0.0])
 
-    some = monitor(rec, sigma=0.0, cycles=np.array([0, 5]))
-    np.testing.assert_array_equal(some.cycles, [0, 5])
-    np.testing.assert_allclose(some.time, [0.0, 5 / 15])
-    assert some.losses.shape == (2, 200)
-    np.testing.assert_allclose(some.true_loss, result.true_loss[[0, 5]])
+    q, q_dot = sample_plan(plan(0.7), TIMES)
+    np.testing.assert_allclose(q, 0.7)
+    np.testing.assert_allclose(q_dot, 0.0)
 
 
-@pytest.mark.parametrize("x, z", [
-    (3.0, -1.9),    # d = 2.9, S_p = 1.0
-    (0.5, 0.6),     # d = 0.4, S_p = 1.0
-])
-def test_far_body_point_passes_and_close_one_fails(x, z) -> None:
-    result = monitor(recording(standing(x)), sigma=0.1)
+def test_step_with_identical_futures() -> None:
+    monitor = make_monitor(batch=2)
+    assert monitor.body_points == ["foot", "head"] and monitor.joint_names == ["shoulder", "elbow"]
 
-    np.testing.assert_allclose(result.true_loss, z)
-    np.testing.assert_allclose(result.d_now, x - 0.1)
-    assert np.all(np.sign(result.cvar) == np.sign(z))
+    cycle = CycleInput(t=100.0, sample_times=TIMES, human_samples=person(5),
+                       joint_state=JointState(["elbow", "fer_finger_joint1"], np.array([0.0, 0.04])),
+                       plans=[plan(0.0), plan(np.pi / 2)])
+    result = monitor.step(cycle)
 
-
-def test_noise_does_not_lower_the_risk_below_the_recorded_future() -> None:
-    # Standing still, Z is the same at every lead; lead 0 is noise free, so no sample can lose less
-    result = monitor(recording(standing(1.2)), sigma=0.2)
-
-    np.testing.assert_allclose(result.true_loss, -0.1, atol=1e-6)
-    assert np.all(result.losses >= result.true_loss[:, None] - 1e-12)
-    assert np.all(result.cvar > result.true_loss)
+    assert result.losses.shape == (2, 5) and result.cvar.shape == (2,)
+    # S_p = 1.6 * 0.5 + 0.15 + 0.05 = 1.0 for a standing robot.
+    # Arm along x: closest point (0.4, 0, 0), d = 2 - 0.1. Arm along y: closest point the tool (0, 0.8, 0).
+    expected = [1.0 - 1.9, 1.0 - (np.hypot(0.4, 1.2) - 0.1)]
+    np.testing.assert_allclose(result.losses, np.repeat(np.array(expected)[:, None], 5, axis=1), atol=1e-5)
+    np.testing.assert_allclose(result.cvar, expected, atol=1e-5)
+    np.testing.assert_array_equal(result.passed, [True, True])
 
 
-def test_gap_marks_windows_that_contain_it() -> None:
-    gap = np.zeros(10, bool)
-    gap[5] = True
-    result = monitor(recording(standing(1.0), gap=gap), sigma=0.0)
-    # Windows [t, t + 3] contain sample 5 for t = 2 .. 5
-    np.testing.assert_array_equal(result.gap, [False, False, True, True, True, True, False])
+def test_moving_plan_gives_robot_velocity() -> None:
+    monitor = make_monitor()
+    moving = Plan(joint_names=["shoulder", "elbow"], start=100.0, time_from_start=np.array([0.0, 1.0]),
+                  positions=np.array([[0.0, 0.0], [1.0, 0.0]]), velocities=np.array([[1.0, 0.0], [1.0, 0.0]]))
+    motion = monitor.motion(moving, JointState([], np.zeros(0)), TIMES[:1])
+    # At q = 0 the shoulder turns at 1 rad/s: the tool, 0.8 m out, moves at 0.8 m/s in y
+    np.testing.assert_allclose(motion.v_ends[0, 0], [0.0, 0.8, 0.0], atol=1e-9)
+    np.testing.assert_allclose(motion.ends[0, 0], [0.8, 0.0, 0.0], atol=1e-12)
 
 
-def test_same_seed_same_result() -> None:
-    rec = recording(standing(0.8, 1.5))
-    first, again, other = (monitor(rec, sigma=0.1, seed=seed) for seed in (3, 3, 4))
+def test_joint_neither_planned_nor_measured_fails() -> None:
+    cycle = CycleInput(t=100.0, sample_times=TIMES, human_samples=person(2), joint_state=JointState([], np.zeros(0)),
+                       plans=[plan(0.0)])
+    with pytest.raises(ValueError, match="elbow"):
+        make_monitor().step(cycle)
 
-    np.testing.assert_array_equal(first.losses, again.losses)
-    np.testing.assert_array_equal(first.cvar, again.cvar)
-    assert not np.array_equal(first.losses, other.losses)
+
+def test_unknown_plan_joint_fails() -> None:
+    bad = Plan(joint_names=["wrist"], start=100.0, time_from_start=np.zeros(1), positions=np.zeros((1, 1)),
+               velocities=np.zeros((1, 1)))
+    with pytest.raises(ValueError, match="wrist"):
+        make_monitor().motion(bad, JointState(["elbow"], np.zeros(1)), TIMES)

@@ -96,6 +96,8 @@ docker run \
     "${XAUTH_MOUNT[@]}" \
     -v $PACKAGE_ROOT/ros2_ws:/home/${CONTAINER_USER}/ros2_ws \
     -v $PACKAGE_ROOT/risk_monitoring:/home/${CONTAINER_USER}/risk_monitoring \
+    -v $PACKAGE_ROOT/mock_feed:/home/${CONTAINER_USER}/mock_feed \
+    -v $HOME/Data:/home/${CONTAINER_USER}/Data:ro \
     -v $PACKAGE_ROOT/env:/home/${CONTAINER_USER}/env \
     -v $PACKAGE_ROOT/data:/home/${CONTAINER_USER}/data \
     -v $PACKAGE_ROOT/.claude_container:/home/${CONTAINER_USER}/.claude \

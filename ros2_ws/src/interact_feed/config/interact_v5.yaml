@@ -1,0 +1,16 @@
+# Spread of the InterACT error per axis at t + 1 s [m]; at step k it is sigma k / 15.
+# Fitted by scripts/fit_interact_sigma.py on 2026-11-26_1522_coexistence_11trk_georg_v5_with_interact, 3611 predictions.
+interact_feed:
+  ros__parameters:
+    sigma_m:
+      head: 0.2604
+      chest: 0.2214
+      pelvis: 0.2145
+      left_shoulder: 0.2769
+      left_elbow: 0.2944
+      left_wrist: 0.3228
+      left_hand: 0.3401
+      right_shoulder: 0.2278
+      right_elbow: 0.2629
+      right_wrist: 0.2940
+      right_hand: 0.3146

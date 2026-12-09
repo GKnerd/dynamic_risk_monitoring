@@ -11,14 +11,17 @@ Array = Union[np.ndarray, "cupy.ndarray"]      # NumPy on the CPU, CuPy on the G
 
 @dataclass(frozen=True)
 class Capsules:
-    """The robot as capsules: one segment between two robot frame origins per capsule, with a radius."""
+    """
+    Line segments between two named points, with a radius: robot frames for the robot, body points for the person
+    (radius 0: a stickman).
+    """
     starts: List[str]
     ends:   List[str]
     radii:  np.ndarray      # (S,) [m]
 
     @classmethod
     def from_config(cls, segments: List[list]) -> "Capsules":
-        """`segments`: one [start frame, end frame, radius] per capsule."""
+        """`segments`: one [start, end, radius] per capsule."""
         return cls(starts = [start for start, _, _ in segments],
                    ends   = [end for _, end, _ in segments],
                    radii  = np.array([radius for _, _, radius in segments], dtype=float))
@@ -26,38 +29,50 @@ class Capsules:
     def names(self) -> List[str]:
         return [f"{start}-{end}" for start, end in zip(self.starts, self.ends)]
 
+    def points(self) -> List[str]:
+        """The named points, each once, in order of first use."""
+        return list(dict.fromkeys(self.starts + self.ends))
 
-# The functions below work on NumPy and CuPy arrays alike. Leading dimensions (time, samples, ...) broadcast.
 
-def closest_fractions(points: Array, starts: Array, ends: Array) -> Array:
+# The functions below work on NumPy and CuPy arrays alike. Leading dimensions (samples, time, ...) broadcast.
+
+def closest_fractions(a_starts: Array, a_ends: Array, b_starts: Array, b_ends: Array):
     """
-    Where on each segment the closest point to each point lies, as a fraction of the segment. `points` (..., J, 3),
-    `starts` and `ends` (..., S, 3). Returns (..., J, S): 0 at the start, 1 at the end. A segment of zero length
-    gives 0.
+    The closest points between every segment A (..., H, 3) and every segment B (..., S, 3), as fractions along
+    each segment: (s, u), both (..., H, S), 0 at the start and 1 at the end. Zero-length segments are points.
+    Ericson, Real-Time Collision Detection, 5.1.9.
     """
-    # A -> B per segment: (..., S, 3)
-    segment          = ends - starts
+    d1 = (a_ends - a_starts)[..., :, None, :]                       # (..., H, 1, 3)
+    d2 = (b_ends - b_starts)[..., None, :, :]                       # (..., 1, S, 3)
+    r  = a_starts[..., :, None, :] - b_starts[..., None, :, :]      # (..., H, S, 3)
 
-    # A -> P for every point against every segment: (..., J, S, 3)
-    start_to_point   = points[..., :, None, :] - starts[..., None, :, :]
+    a = (d1 * d1).sum(axis=-1)                                      # |A|^2
+    e = (d2 * d2).sum(axis=-1)                                      # |B|^2
+    b = (d1 * d2).sum(axis=-1)
+    c = (d1 * r).sum(axis=-1)
+    f = (d2 * r).sum(axis=-1)
 
-    # |B - A|^2 per segment: (..., 1, S)
-    segment_length2  = (segment ** 2).sum(axis=-1)[..., None, :]
+    a_point, b_point = a == 0.0, e == 0.0
+    a_safe,  e_safe  = a + a_point, e + b_point                     # divide by 1 where a segment is a point
 
-    # (P - A) . (B - A): the projection of P onto the segment, times its length: (..., J, S)
-    projection       = (start_to_point * segment[..., None, :, :]).sum(axis=-1)
-
-    # divided by |B - A|^2 it is the fraction of the segment; a zero-length segment divides by 1
-    fraction         = projection / (segment_length2 + (segment_length2 == 0.0))
-
-    # before A, A is closest; beyond B, B is closest
-    return fraction.clip(0.0, 1.0)
+    # Both segments proper: s from the infinite lines, clipped; parallel lines (denominator 0) take s = 0
+    denominator = a * e - b * b
+    s = ((b * f - c * e) / (denominator + (denominator == 0.0))).clip(0.0, 1.0) * (denominator != 0.0)
+    # B a point: only s is free; A a point: s = 0
+    s = (-c / a_safe).clip(0.0, 1.0) * b_point + s * ~b_point
+    s = s * ~a_point
+    # u for that s; where u had to be clipped, s again for the clipped u
+    u_free  = (b * s + f) / e_safe
+    u       = u_free.clip(0.0, 1.0) * ~b_point
+    clipped = (u_free != u) & ~a_point & ~b_point
+    s       = ((b * u - c) / a_safe).clip(0.0, 1.0) * clipped + s * ~clipped
+    return s, u
 
 
 def segment_points(fraction: Array, starts: Array, ends: Array) -> Array:
     """
-    The points at `fraction` (..., J, S) on the segments (..., S, 3), as (..., J, S, 3). Linear in the end points, so
-    it gives the velocity of these points too when given the end point velocities.
+    The points at `fraction` along the segments from `starts` to `ends` (shapes broadcast, `fraction` without the
+    last axis of 3). Linear in the end points, so it gives the velocity of these points too when given the end
+    point velocities.
     """
-    # A + fraction * (B - A) for every point and segment
-    return starts[..., None, :, :] + fraction[..., None] * (ends - starts)[..., None, :, :]
+    return starts + fraction[..., None] * (ends - starts)

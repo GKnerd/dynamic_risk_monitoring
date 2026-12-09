@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from risk_monitoring import NoisyTruth
+from mock_feed import NoisyTruth
 
 
 def future(c: int = 2, k: int = 5, j: int = 2) -> np.ndarray:

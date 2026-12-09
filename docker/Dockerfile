@@ -115,6 +115,7 @@ RUN apt-get update && \
     python3-colcon-common-extensions \
     python3-rosdep \
     ros-${ROS_DISTRO}-rviz2 \
+    ros-${ROS_DISTRO}-pinocchio \
     && rm -rf /var/lib/apt/lists/*
 
 USER ${USER}

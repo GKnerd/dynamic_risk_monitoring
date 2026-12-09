@@ -7,7 +7,7 @@ name = "risk_monitoring"
 version = "0.1.0"
 description = "Tail risk of the ISO 10218-2 separation distance over sampled human futures. No ROS."
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=1.24", "scipy"]  # and Pinocchio, from the ROS packages of the image
 
 [project.optional-dependencies]
 plot = ["matplotlib"]

@@ -1,0 +1,17 @@
+{
+    "window_s": 1.0,
+    "samples": 10000,
+    "sigma_m": {
+        "head": 0.08,
+        "chest": 0.06,
+        "pelvis": 0.05,
+        "left_shoulder": 0.08,
+        "left_elbow": 0.1,
+        "left_wrist": 0.15,
+        "left_hand": 0.15,
+        "right_shoulder": 0.08,
+        "right_elbow": 0.1,
+        "right_wrist": 0.15,
+        "right_hand": 0.15
+    }
+}
