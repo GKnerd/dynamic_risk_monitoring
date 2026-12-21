@@ -5,10 +5,10 @@ import numpy as np
 from scipy.interpolate import CubicHermiteSpline
 
 from .backend import array_module, to_numpy
-from .geometry import Capsules
+from .geometry import Capsules, RobotCapsules
 from .kinematics import RobotModel
 from .risk import cvar
-from .ssm import SSMParameters, pair_cost
+from .ssm import SSMParameters, braking_start, braking_state, joint_stops, pair_cost, reaction_bound
 
 
 @dataclass(frozen=True)
@@ -48,11 +48,18 @@ class CycleResult:
 
 @dataclass(frozen=True)
 class RobotMotion:
-    """The robot segments over the sample times: end points and their velocities, each (K, S, 3)."""
-    starts:     np.ndarray
-    ends:       np.ndarray
-    v_starts:   np.ndarray
-    v_ends:     np.ndarray
+    """
+    The robot segments over the K sample times and the robot terms of S_p at each, as fer_ssm computes them from the
+    joint state, here from the plan.
+    """
+    starts:          np.ndarray     # (K, S, 3) end points
+    ends:            np.ndarray     # (K, S, 3)
+    start_jacobians: np.ndarray     # (K, S, 3, n) linear velocity Jacobians of the end points
+    end_jacobians:   np.ndarray     # (K, S, 3, n)
+    q_dot:           np.ndarray     # (K, n) joint velocities
+    stopping_time:   np.ndarray     # (K,) T_s
+    stopping_terms:  np.ndarray     # (K, S) S_s
+    reaction_bounds: np.ndarray     # (K, S) S_r in the worst direction, for a person on the segment
 
 
 def sample_plan(plan: Plan, times: np.ndarray):
@@ -75,11 +82,13 @@ class RiskMonitor:
     out; no loop over a recording and no file access.
     """
 
-    def __init__(self, robot_description: str, base_pose: np.ndarray, robot_segments: Capsules,
+    def __init__(self, robot_description: str, base_pose: np.ndarray, robot_segments: RobotCapsules,
                  human_segments: Capsules, params: SSMParameters, alpha: float, device: str = "cpu",
                  batch: int = 250):
         """`batch`: sampled futures computed at once; memory grows with it."""
-        self.robot          = RobotModel(robot_description, base_pose, robot_segments.points())
+        # The capsule start points first, then the end points
+        self.robot          = RobotModel(robot_description, base_pose, robot_segments.frames * 2,
+                                         np.concatenate([robot_segments.starts, robot_segments.ends]))
         self.joint_names    = self.robot.joint_names
         self.body_points    = human_segments.points()
         self.params         = params
@@ -87,15 +96,29 @@ class RiskMonitor:
         self.batch          = batch
         self.xp             = array_module(device)
 
-        self._robot_ends    = ([self.robot.frames.index(name) for name in robot_segments.starts],
-                               [self.robot.frames.index(name) for name in robot_segments.ends])
+        unknown = sorted(set(params.arm_joints) - set(self.joint_names))
+        if unknown:
+            raise ValueError(f"Arm joints {unknown} are not in the robot description.")
+        # Per joint of the robot description; joints outside arm_joints (the fingers) neither accelerate nor count
+        limits = np.zeros((3, len(self.joint_names)))
+        for i, name in enumerate(params.arm_joints):
+            limits[:, self.joint_names.index(name)] = (params.max_acceleration[i], params.max_velocity[i],
+                                                       params.max_deceleration[i])
+        self._max_acceleration, self._max_velocity, self._max_deceleration = limits
+
+        self._capsules      = len(robot_segments.frames)
         self._human_ends    = ([self.body_points.index(name) for name in human_segments.starts],
                                [self.body_points.index(name) for name in human_segments.ends])
         self._robot_radii   = self.xp.asarray(robot_segments.radii, dtype=self.xp.float32)
         self._human_radii   = self.xp.asarray(human_segments.radii, dtype=self.xp.float32)
+        self._acceleration  = self.xp.asarray(self._max_acceleration, dtype=self.xp.float32)
 
     def motion(self, plan: Plan, joint_state: JointState, times: np.ndarray) -> RobotMotion:
-        """The robot segments over `times` when the robot follows the plan; other joints hold the joint state."""
+        """
+        The robot segments over `times` when the robot follows the plan, other joints holding the joint state, and
+        at each time the robot terms of S_p as fer_ssm computes them: T_s from the joint speeds when braking starts
+        after T_r, S_s along the braking path, and S_r in the worst direction.
+        """
         unknown = sorted(set(plan.joint_names) - set(self.joint_names))
         if unknown:
             raise ValueError(f"Plan joints {unknown} are not in the robot description.")
@@ -111,20 +134,46 @@ class RiskMonitor:
         columns = [self.joint_names.index(name) for name in plan.joint_names]
         q[:, columns], q_dot[:, columns] = sample_plan(plan, times)
 
-        positions, velocities = self.robot.frame_motion(q, q_dot)
-        start, end = self._robot_ends
-        return RobotMotion(positions[:, start], positions[:, end], velocities[:, start], velocities[:, end])
+        p, s       = self.params, self._capsules
+        positions, jacobians = self.robot.point_motion(q)
+        reaction   = reaction_bound(jacobians, q_dot[:, None, :], self._max_acceleration, p.T_r)
+
+        # Braking path from every sample time: speed of each capsule (its faster end point) at braking_steps + 1
+        # points in time, integrated over T_s
+        start_q, start_v  = braking_start(q, q_dot, self._max_acceleration, self._max_velocity, p.T_r)
+        stop_time, angle  = joint_stops(start_v, self._max_deceleration)
+        stopping_time     = stop_time.max(axis=-1)
+        taus              = stopping_time[:, None] * np.linspace(0.0, 1.0, p.braking_steps + 1)
+        path_q, path_v    = braking_state(start_q[:, None], start_v[:, None], stop_time[:, None], angle[:, None],
+                                          taus)
+        _, path_jacobians = self.robot.point_motion(path_q.reshape(-1, len(self.joint_names)))
+        path_jacobians    = path_jacobians.reshape(*taus.shape, *path_jacobians.shape[1:])
+        speeds = np.linalg.norm((path_jacobians @ path_v[:, :, None, :, None])[..., 0], axis=-1)
+        speeds = np.maximum(speeds[..., :s], speeds[..., s:])
+        step   = stopping_time[:, None] / p.braking_steps
+        stopping_terms = (speeds.sum(axis=1) - 0.5 * (speeds[:, 0] + speeds[:, -1])) * step
+
+        return RobotMotion(starts          = positions[:, :s],
+                           ends            = positions[:, s:],
+                           start_jacobians = jacobians[:, :s],
+                           end_jacobians   = jacobians[:, s:],
+                           q_dot           = q_dot,
+                           stopping_time   = stopping_time,
+                           stopping_terms  = stopping_terms,
+                           reaction_bounds = np.maximum(reaction[:, :s], reaction[:, s:]))
 
     def cost(self, human, motion: RobotMotion):
         """Z and d for the body points `human` (..., K, J, 3) against the robot motion, each (..., K, H, S)."""
         xp     = self.xp
         human  = xp.asarray(human, dtype=xp.float32)
         robot  = [xp.asarray(array, dtype=xp.float32) for array in
-                  (motion.starts, motion.ends, motion.v_starts, motion.v_ends)]
+                  (motion.starts, motion.ends, motion.start_jacobians, motion.end_jacobians)]
+        terms  = [xp.asarray(array, dtype=xp.float32) for array in
+                  (motion.q_dot, motion.stopping_time, motion.stopping_terms, motion.reaction_bounds)]
         start, end = self._human_ends
-        z, d, _ = pair_cost(human[..., start, :], human[..., end, :], self._human_radii, *robot, self._robot_radii,
-                            self.params)
-        return z, d
+        q_dot, stopping_time, stopping_terms, reaction_bounds = terms
+        return pair_cost(human[..., start, :], human[..., end, :], self._human_radii, *robot, self._robot_radii,
+                         q_dot, self._acceleration, stopping_time, stopping_terms, reaction_bounds, self.params, xp)
 
     def step(self, cycle: CycleInput) -> CycleResult:
         xp      = self.xp

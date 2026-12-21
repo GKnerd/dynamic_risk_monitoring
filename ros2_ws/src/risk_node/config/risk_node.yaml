@@ -1,0 +1,10 @@
+risk_node:
+  ros__parameters:
+    # Monitor settings: alpha, ssm, capsules, human_segments (risk_monitoring, as mounted by docker/run_container.sh)
+    config: /home/drm_ros2/risk_monitoring/config/fer_stage1.json
+    samples: 1000           # sampled human futures M per prediction
+    device: gpu             # cpu | gpu; gpu needs the container started with --gpus all
+
+risk_plot:
+  ros__parameters:
+    window_s: 20.0          # [s] of history shown

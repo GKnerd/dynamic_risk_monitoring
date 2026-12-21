@@ -34,6 +34,23 @@ class Capsules:
         return list(dict.fromkeys(self.starts + self.ends))
 
 
+@dataclass(frozen=True)
+class RobotCapsules:
+    """Robot capsules as in fer_ssm: a line segment between two points fixed in a robot frame, with a radius."""
+    frames: List[str]
+    starts: np.ndarray      # (S, 3) in the frame [m]
+    ends:   np.ndarray      # (S, 3) in the frame [m]
+    radii:  np.ndarray      # (S,) [m]
+
+    @classmethod
+    def from_config(cls, capsules: List[list]) -> "RobotCapsules":
+        """`capsules`: one [frame, [x, y, z], [x, y, z], radius] per capsule."""
+        return cls(frames = [frame for frame, _, _, _ in capsules],
+                   starts = np.array([start for _, start, _, _ in capsules], dtype=float),
+                   ends   = np.array([end for _, _, end, _ in capsules], dtype=float),
+                   radii  = np.array([radius for _, _, _, radius in capsules], dtype=float))
+
+
 # The functions below work on NumPy and CuPy arrays alike. Leading dimensions (samples, time, ...) broadcast.
 
 def closest_fractions(a_starts: Array, a_ends: Array, b_starts: Array, b_ends: Array):

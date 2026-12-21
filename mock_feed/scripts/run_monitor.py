@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from mock_feed import load_feed, to_cycle_input
-from risk_monitoring import Capsules, RiskMonitor, SSMParameters, to_numpy
+from risk_monitoring import Capsules, RiskMonitor, RobotCapsules, SSMParameters, to_numpy
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,7 +47,7 @@ def main() -> None:
     start   = feed.start()
     monitor = RiskMonitor(robot_description = start.robot_description,
                           base_pose         = start.base_pose,
-                          robot_segments    = Capsules.from_config(config["capsules"]),
+                          robot_segments    = RobotCapsules.from_config(config["capsules"]),
                           human_segments    = Capsules.from_config(config["human_segments"]),
                           params            = SSMParameters(**config["ssm"]),
                           alpha             = config["risk"]["alpha"],

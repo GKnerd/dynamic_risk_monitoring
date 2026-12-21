@@ -116,6 +116,7 @@ RUN apt-get update && \
     python3-rosdep \
     ros-${ROS_DISTRO}-rviz2 \
     ros-${ROS_DISTRO}-pinocchio \
+    ros-${ROS_DISTRO}-moveit-msgs \
     && rm -rf /var/lib/apt/lists/*
 
 USER ${USER}

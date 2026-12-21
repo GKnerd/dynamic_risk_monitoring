@@ -1,14 +1,15 @@
 from .backend import array_module, to_numpy
-from .geometry import Capsules, closest_fractions, segment_points
+from .geometry import Capsules, RobotCapsules, closest_fractions, segment_points
 from .kinematics import RobotModel
 from .monitor import CycleInput, CycleResult, JointState, Plan, RiskMonitor, RobotMotion, sample_plan
 from .risk import cvar, value_at_risk
-from .ssm import SSMParameters, pair_cost, separation_distance
+from .ssm import SSMParameters, braking_start, braking_state, joint_stops, pair_cost, reaction_bound
 
 __all__ = [
     "array_module",
     "to_numpy",
     "Capsules",
+    "RobotCapsules",
     "closest_fractions",
     "segment_points",
     "RobotModel",
@@ -23,5 +24,8 @@ __all__ = [
     "value_at_risk",
     "SSMParameters",
     "pair_cost",
-    "separation_distance",
+    "braking_start",
+    "braking_state",
+    "joint_stops",
+    "reaction_bound",
 ]
